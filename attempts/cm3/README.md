@@ -11,6 +11,21 @@ cm3 c <input> <archive>
 cm3 d <archive> <output>
 ```
 
+Build flags added by cm3 (the rest are cm2's):
+
+| Flag | Effect |
+|---|---|
+| `-DPP_T2=n` | Second-byte values that end a two-byte code; the other 128-n continue into a third byte. Default 64; 128 = no three-byte codes, as cm2 |
+| `-DPP_MAXDICT=n` | Dictionary size cap (default 14000) |
+| `-DPP_MINLEN3=n` | Shortest word that may get a three-byte code (default 4) |
+| `-DPP_SORT=3` | Codes ordered by use (default). 1 = alphabetical, as cm2 |
+| `-DWCLS=mask` | Word class models: 1 previous class, 2 previous two classes (default 3) |
+| `-DWCLS_FINE=n` | Top n bits of the second code byte added to the class (default 2) |
+| `-DMIX2_SETS=mask` | As cm2, plus 16: first-layer mixer chosen by the previous word's class (default 20) |
+
+`-DPP_T2=128 -DPP_MAXDICT=1000000 -DPP_SORT=1 -DWCLS=0 -DWCLS_FINE=0 -DMIX2_SETS=4`
+is cm2 exactly (enwik8 18,369,270).
+
 ## Starting point: spend the time budget
 
 cm2's release run took 42 minutes per direction on enwik9, against a limit of
@@ -41,6 +56,68 @@ Every step, measured on enwik8 (10^8 bytes). Archive bytes exclude the binary.
 | 0 | Baseline: identical to cm2 (reproduced in the cloud batch) | 18,369,270 | 1.470 | |
 | 0 | cm2's release options at dev table size (`MIX2_SETS=5 WIKICTX=55`) | 18,205,802 | 1.456 | -0.89% |
 | 0 | Everything cm2 left off (`MIX2_SETS=15 WIKICTX=55`), not kept | 18,198,636 | 1.456 | -0.04% vs the row above |
+| 1 | Three-byte codes, 14,000 words ordered by use, word class models, class mixer (batch number) | 18,190,625 | 1.455 | **-0.97%** vs the baseline |
+
+## Step 1: three-byte codes, codes ordered by use, word classes
+
+cm2's dictionary stopped at the code space the free byte values gave it
+(1,696 words on enwik8, 2,584 on enwik9). Step 1 has four parts:
+
+- **Three-byte codes** (`PP_T2`). The second byte of a code is 0x80..0xff.
+  The first `PP_T2` of those values end a two-byte code, the rest continue
+  into a third byte. Each prefix byte owns one contiguous run of the ordered
+  dictionary, and inside it the most frequent words get the two-byte codes.
+  `PP_T2=128` is cm2's layout.
+- **Codes ordered by use** (`PP_SORT=3`). Every dictionary word gets a vector:
+  which of the 63 commonest words stand directly before and after it, and
+  which punctuation touches it. The words are cut in two along the direction
+  of largest spread, at the median, and again inside each half, down to
+  single words. Codes follow that order, so words used alike share the high
+  bits of their codes: the first code byte is roughly a word class. Only the
+  compressor computes this. The decompressor reads the order from the
+  dictionary at the start of the stream, so no floating point can break a
+  round trip.
+- **Word class models** (`WCLS`, `WCLS_FINE`). Two hashed models keyed on the
+  word so far plus the class of the previous word, or of the previous two.
+  The class is the first code byte plus the top two bits of the second.
+- **A mixer chosen by class** (`MIX2_SETS` bit 16): one more first-layer mixer,
+  its weight set picked by the class of the previous word.
+
+Two cloud batches on enwik8 (runs `20261115-080901` and `20261115-082657`,
+eight variants each on one VM, all round trips verified, edge cases passed).
+Base is 18,369,270.
+
+| Variant | enwik8 archive bytes | vs base |
+|---|---|---|
+| 44,000 words, alphabetical codes, nothing else | 18,377,691 | +0.05% |
+| 44,000 words, codes by use | 18,363,602 | -0.03% |
+| 44,000 words, alphabetical, class models | 18,351,007 | -0.10% |
+| 44,000 words, by use, class models | 18,317,080 | -0.28% |
+| 100,000 words, by use, class models | 18,334,849 | -0.19% |
+| 20,000 words, by use, class models | 18,266,791 | -0.56% |
+| 20,000 words, + finer classes + class mixer | 18,206,966 | -0.88% |
+| 28,000 words, same | 18,214,506 | -0.84% |
+| 10,000 words, same | 18,194,957 | -0.95% |
+| **14,000 words, same (new default)** | **18,190,625** | **-0.97%** |
+| 20,000 words, same, `PP_T2=96` | 18,198,406 | -0.93% |
+| 20,000 words, same, three-byte codes only for 5+ letters | 18,231,475 | -0.75% |
+| 20,000 words, same, + cm2's release options (`MIX2_SETS=21 WIKICTX=55`) | 18,065,380 | -0.77% vs those options alone (18,205,802) |
+
+What this says:
+
+- **A larger dictionary alone gains nothing.** A rare word spelled out is
+  already cheap for the word models after its first letters, and its code is
+  three hard-to-predict bytes. The dictionary also has to be sent: on enwik7,
+  12,352 words cost 22.9 KB in alphabetical order and 37.3 KB ordered by use.
+- **The order is what pays, together with models that read it.** Ordered by
+  use and with the class models, the coded text itself shrank 1.3% on enwik7
+  before the cost of the dictionary; alphabetical order with the same models
+  gave 0.5%.
+- **On enwik8 the best size is 10,000 to 20,000 words.** The cost of sending
+  the dictionary is fixed, so on enwik9 (ten times the text) a larger one
+  should win. That needs an enwik9 run to settle; `PP_MAXDICT` is the knob.
+
+Edge cases: all 11 pass on the new default (run locally under WSL).
 
 ## Step 0: what cm2 left switched off
 

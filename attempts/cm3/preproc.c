@@ -42,10 +42,10 @@
 #define PP_MINCOUNT 8    /* fewest occurrences worth a code */
 #endif
 #ifndef PP_MAXDICT
-#define PP_MAXDICT 1000000 /* cap on dictionary size (also capped by free bytes) */
+#define PP_MAXDICT 14000  /* cap on dictionary size (also capped by the code space); 14000 was best on enwik8 */
 #endif
 #ifndef PP_SORT
-#define PP_SORT 1        /* order of the multi-byte codes: 0 frequency, 1 alphabetical, 2 by suffix,
+#define PP_SORT 3        /* order of the multi-byte codes: 0 frequency, 1 alphabetical, 2 by suffix,
                             3 by use (cm3 step 1): words that occur in the same surroundings sit together */
 #endif
 /* cm3 step 1: three-byte codes. The second byte of a code is 0x80..0xff. The
@@ -54,7 +54,7 @@
    Each prefix byte owns one contiguous run of the ordered dictionary; inside
    it the PP_T2 most frequent words get the two-byte codes. */
 #ifndef PP_T2
-#define PP_T2 128
+#define PP_T2 64
 #endif
 #ifndef PP_MINLEN3
 #define PP_MINLEN3 4     /* shortest word worth a three-byte code */

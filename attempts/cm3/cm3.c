@@ -136,10 +136,10 @@ typedef uint64_t U64;
  * WCLS_FINE=n (0..3) adds the top n bits of the second code byte to the class.
  * MIX2_SETS bit 16 adds a first-layer mixer chosen by the previous word's class. */
 #ifndef WCLS
-#define WCLS 0
+#define WCLS 3
 #endif
 #ifndef WCLS_FINE
-#define WCLS_FINE 0
+#define WCLS_FINE 2
 #endif
 #define WBIT(n) (((WIKICTX) >> (n)) & 1)
 #define N_EXTRA (WBIT(0) + WBIT(1) + WBIT(2) + WBIT(3) + WBIT(4) + WBIT(5) + ((WCLS) & 1) + (((WCLS) >> 1) & 1) + (MATCH_CTX ? 1 : 0))
@@ -157,7 +157,7 @@ typedef uint64_t U64;
 #define MIX2 1
 #endif
 #ifndef MIX2_SETS
-#define MIX2_SETS 4          /* confidence selector only: best gain per time on enwik8 */
+#define MIX2_SETS 20         /* confidence selector + previous word class (cm3 step 1) */
 #endif
 #ifndef MIX2_LR
 #define MIX2_LR 2
