@@ -56,7 +56,7 @@ Every step, measured on enwik8 (10^8 bytes). Archive bytes exclude the binary.
 | 0 | Baseline: identical to cm2 (reproduced in the cloud batch) | 18,369,270 | 1.470 | |
 | 0 | cm2's release options at dev table size (`MIX2_SETS=5 WIKICTX=55`) | 18,205,802 | 1.456 | -0.89% |
 | 0 | Everything cm2 left off (`MIX2_SETS=15 WIKICTX=55`), not kept | 18,198,636 | 1.456 | -0.04% vs the row above |
-| 1 | Three-byte codes, 14,000 words ordered by use, word class models, class mixer (batch number) | 18,190,625 | 1.455 | **-0.97%** vs the baseline |
+| 1 | Three-byte codes, 14,000 words ordered by use, word class models, class mixer | 18,190,625 | 1.455 | **-0.97%** vs the baseline |
 
 ## Step 1: three-byte codes, codes ordered by use, word classes
 
@@ -116,6 +116,11 @@ What this says:
 - **On enwik8 the best size is 10,000 to 20,000 words.** The cost of sending
   the dictionary is fixed, so on enwik9 (ten times the text) a larger one
   should win. That needs an enwik9 run to settle; `PP_MAXDICT` is the knob.
+
+Acceptance on a single cloud core (n2d, EPYC 7B13), round trip verified,
+commit `f3ab4c1`: 18,190,625 archive bytes, 18,257,585 with the 66,960-byte
+binary (cm2 step 7: 18,428,038, so -0.93% in total; the binary grew 8 KB),
+253 s to compress and 247 s to decompress (cm2: 223 s / 210 s), 2.5 GB peak.
 
 Edge cases: all 11 pass on the new default (run locally under WSL).
 
