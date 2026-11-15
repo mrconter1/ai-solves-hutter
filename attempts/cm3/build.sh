@@ -11,4 +11,4 @@ cd "$(dirname "$0")"
 mkdir -p bin
 cc=gcc
 command -v musl-gcc >/dev/null && cc=musl-gcc
-$cc -O2 -std=c11 -Wall -Wextra -s -static ${CFLAGS:-} -o bin/cm3 cm3.c
+$cc -O2 -std=c11 -Wall -Wextra -s -static ${CFLAGS:-} -o bin/cm3 cm3.c -lm

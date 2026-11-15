@@ -141,10 +141,20 @@ typedef uint64_t U64;
 #ifndef WCLS_FINE
 #define WCLS_FINE 2
 #endif
+/* cm3 step 2: an online LSTM (lstm.c) as one more mixer input. LSTM_CTX adds
+ * a hashed model keyed on the byte the LSTM thinks most likely plus the
+ * order-1 (1) or order-2 (2) context. MIX2_SETS bit 32 adds a first-layer
+ * mixer whose weight set is chosen by that byte. */
+#ifndef USE_LSTM
+#define USE_LSTM 0
+#endif
+#ifndef LSTM_CTX
+#define LSTM_CTX 0
+#endif
 #define WBIT(n) (((WIKICTX) >> (n)) & 1)
-#define N_EXTRA (WBIT(0) + WBIT(1) + WBIT(2) + WBIT(3) + WBIT(4) + WBIT(5) + ((WCLS) & 1) + (((WCLS) >> 1) & 1) + (MATCH_CTX ? 1 : 0))
+#define N_EXTRA (WBIT(0) + WBIT(1) + WBIT(2) + WBIT(3) + WBIT(4) + WBIT(5) + ((WCLS) & 1) + (((WCLS) >> 1) & 1) + (USE_LSTM && LSTM_CTX ? 1 : 0) + (MATCH_CTX ? 1 : 0))
 #define N_CTX (8 + N_EXTRA)  /* hashed context models */
-#define N_INPUTS (N_CTX * INPUTS_PER_CTX + 2) /* + match model + bias */
+#define N_INPUTS (N_CTX * INPUTS_PER_CTX + (USE_LSTM ? 1 : 0) + 2) /* + LSTM + match model + bias */
 #ifndef MIXER_LR
 #define MIXER_LR 6          /* mixer learning rate; step 7 on enwik8: 6 beat 3, 4, 5, 8 */
 #endif
@@ -172,13 +182,17 @@ typedef uint64_t U64;
 #define APM_W0 0            /* weight of the mixer output against each APM in the final average */
 #endif
 #define MBIT(n) (((MIX2_SETS) >> (n)) & 1)
-#define N_MIX1 (1 + (MIX2 ? MBIT(0) + MBIT(1) + MBIT(2) + MBIT(3) + MBIT(4) : 0))
+#define N_MIX1 (1 + (MIX2 ? MBIT(0) + MBIT(1) + MBIT(2) + MBIT(3) + MBIT(4) + MBIT(5) : 0))
 
 static void *xcalloc(size_t n, size_t sz) {
   void *p = calloc(n, sz);
   if (!p) { fprintf(stderr, "out of memory (%zu bytes)\n", n * sz); exit(2); }
   return p;
 }
+
+#if USE_LSTM
+#include "lstm.c"
+#endif
 
 /* ---------- logistic helpers: squash = 1/(1+e^-x), stretch = its inverse ---------- */
 
@@ -436,6 +450,10 @@ typedef struct {
   U32 c4, c8;          /* last 8 bytes */
   U32 word, prevword, pprevword;
   U8 afterprefix;      /* step 4: the next byte is the 2nd (1) or 3rd (2) byte of a word code */
+#if USE_LSTM
+  Lstm *lstm;          /* cm3 step 2 */
+  float lstm_pb;       /* its probability for the current bit (LSTM_STATS) */
+#endif
   U16 cls, pcls1, pcls2; /* cm3 step 1: class of the current word and of the two before it */
 
   /* step 3 parse state, updated per byte */
@@ -498,15 +516,18 @@ static void predictor_init(Predictor *P, U64 cap, U8 *extbuf) {
 #endif
   P->c0 = 1;
   P->atline = 1;
+#if USE_LSTM
+  P->lstm = lstm_new();
+#endif
   mixer_init(&P->mx, 256 * 4 * (MIXSEL_PARSE ? 4 : 1));
   apm_init(&P->a1, 256);
   apm_init(&P->a2, 1 << 16);
 #if MIX2
   {
     /* weight-set counts of the extra selectors, in MIX2_SETS bit order */
-    static const int nsel[5] = {256 << MIX2_O1BITS, 16 * 256, 64 * 8, 8 * 256, 256 * 256};
+    static const int nsel[6] = {256 << MIX2_O1BITS, 16 * 256, 64 * 8, 8 * 256, 256 * 256, 256 * 256};
     int j = 0;
-    for (int b = 0; b < 5; ++b)
+    for (int b = 0; b < 6; ++b)
       if (MBIT(b)) { P->m1nsel[j] = nsel[b]; P->m1[j].w = mixer_weights(nsel[b]); ++j; }
   }
   mix2_init(&P->m2, 256);
@@ -561,6 +582,9 @@ static void byte_update(Predictor *P, int c) {
   P->pos++;
   P->c8 = (P->c8 << 8) | (P->c4 >> 24);
   P->c4 = (P->c4 << 8) | (U32)c;
+#if USE_LSTM
+  lstm_step(P->lstm, c); /* learn from c, predict the next byte */
+#endif
 
   /* words: letters only, case folded. With the step 4 transform, a word code
      is a whole word and capital flags are invisible to the word model. */
@@ -657,6 +681,9 @@ static void byte_update(Predictor *P, int c) {
 #if (WCLS) & 2
   P->ctxhash[j++] = hash2(hash2(hash2(18, P->word), (U32)P->pcls1 | (U32)P->pcls2 << 16), P->word ? 0 : P->c4 & 0xff);
 #endif
+#if USE_LSTM && LSTM_CTX
+  P->ctxhash[j++] = hash2(hash2(19, (U32)P->lstm->top), LSTM_CTX >= 2 ? (P->c4 & 0xffff) : (P->c4 & 0xff));
+#endif
   (void)j;
 
   /* match model: extend the current match or look up a new one */
@@ -740,6 +767,13 @@ static int predict(Predictor *P) {
   for (int i = 0; i < N_CTX; ++i) m->x[i] = stretch(counter_p(P->slot[i][k]));
 #endif
 
+#if USE_LSTM
+  m->x[N_CTX * INPUTS_PER_CTX] = lstm_stretch(P->lstm, P->c0);
+#ifdef LSTM_STATS
+  P->lstm_pb = lstm_p1(P->lstm, P->c0);
+#endif
+#endif
+
   /* match model input */
   int lenb = 0;
   P->mbit = -1;
@@ -794,6 +828,9 @@ static int predict(Predictor *P) {
 #endif
     if (MBIT(3)) MIX1_RUN(P->kind * 256 + c0);
     if (MBIT(4)) MIX1_RUN((int)(P->pcls1 & 255) * 256 + c0);
+#if USE_LSTM
+    if (MBIT(5)) MIX1_RUN(P->lstm->top * 256 + c0);
+#endif
 #undef MIX1_RUN
     m2->x[N_MIX1] = 256;
     P->pr_mix = mix2_p(m2, c0);
@@ -815,6 +852,9 @@ static int predict(Predictor *P) {
 }
 
 static void update(Predictor *P, int y) {
+#if USE_LSTM && defined(LSTM_STATS)
+  P->lstm->cost -= log2((double)(y ? P->lstm_pb : 1.f - P->lstm_pb));
+#endif
   int k = (int)P->c0;
   if (P->bitpos >= 4) k = (int)((P->c0 & ((1u << (P->bitpos - 4)) - 1)) | (1u << (P->bitpos - 4)));
 #if USE_BITHIST
@@ -977,6 +1017,9 @@ static int compress(const char *in, const char *out) {
 #endif
   for (int i = 0; i < 4; ++i) { putc_unlocked(c.x1 >> 24, fo); c.x1 <<= 8; }
   fprintf(stderr, "\r%llu -> %ld bytes\n", (unsigned long long)n, ftell(fo));
+#if USE_LSTM && defined(LSTM_STATS)
+  fprintf(stderr, "lstm alone: %.0f bytes\n", P.lstm->cost / 8);
+#endif
   fclose(fo);
   return 0;
 }
