@@ -38,4 +38,28 @@ Every step, measured on enwik8 (10^8 bytes). Archive bytes exclude the binary.
 
 | Step | Change | enwik8 archive bytes | bpc | vs previous |
 |---|---|---|---|---|
-| 0 | Baseline: identical to cm2 | 18,369,270 | 1.470 | |
+| 0 | Baseline: identical to cm2 (reproduced in the cloud batch) | 18,369,270 | 1.470 | |
+| 0 | cm2's release options at dev table size (`MIX2_SETS=5 WIKICTX=55`) | 18,205,802 | 1.456 | -0.89% |
+| 0 | Everything cm2 left off (`MIX2_SETS=15 WIKICTX=55`), not kept | 18,198,636 | 1.456 | -0.04% vs the row above |
+
+## Step 0: what cm2 left switched off
+
+One cloud batch on enwik8 (run `20261115-021540-cm3-enwik8`, commit `e5e50c5`,
+seven variants side by side on one VM, every round trip verified, edge cases
+passed). Times are inflated by contention and only comparable to each other.
+
+| Variant | enwik8 archive bytes | vs base | Compress / decompress | Peak RAM |
+|---|---|---|---|---|
+| `MIX2_SETS=15 WIKICTX=55` | 18,198,636 | -0.93% | 602 s / 474 s | 2.5 GB |
+| `MIX2_SETS=15 WIKICTX=63` | 18,199,336 | -0.93% | 614 s / 390 s | 2.6 GB |
+| `MIX2_SETS=13 WIKICTX=63` | 18,201,897 | -0.91% | 546 s / 462 s | 2.6 GB |
+| `MIX2_SETS=7 WIKICTX=63` | 18,204,473 | -0.90% | 562 s / 387 s | 2.6 GB |
+| `MIX2_SETS=5 WIKICTX=55` (cm2 release options) | 18,205,802 | -0.89% | 307 s / 336 s | 2.5 GB |
+| `MIX2_SETS=5 WIKICTX=63` | 18,207,072 | -0.88% | 515 s / 404 s | 2.6 GB |
+| base | 18,369,270 | | 392 s / 377 s | 2.3 GB |
+
+**Nothing left to switch on.** The two selectors and one model that cm2's
+release build already used carry the whole gain. All four selectors together
+add 0.04% on top, and the number model (`WIKICTX=63`) adds nothing or loses.
+The existing flags are exhausted: the next gains need new code, starting with
+the larger dictionary.
