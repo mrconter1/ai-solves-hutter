@@ -132,9 +132,14 @@ typedef uint64_t U64;
  * code (with PP_SORT=3 that byte says what kind of word it is); a spelled-out
  * word has class 1. WCLS is a bitmask of hashed models:
  *   1 word so far + class of the previous word
- *   2 word so far + classes of the previous two words */
+ *   2 word so far + classes of the previous two words
+ * WCLS_FINE=n (0..3) adds the top n bits of the second code byte to the class.
+ * MIX2_SETS bit 16 adds a first-layer mixer chosen by the previous word's class. */
 #ifndef WCLS
 #define WCLS 0
+#endif
+#ifndef WCLS_FINE
+#define WCLS_FINE 0
 #endif
 #define WBIT(n) (((WIKICTX) >> (n)) & 1)
 #define N_EXTRA (WBIT(0) + WBIT(1) + WBIT(2) + WBIT(3) + WBIT(4) + WBIT(5) + ((WCLS) & 1) + (((WCLS) >> 1) & 1) + (MATCH_CTX ? 1 : 0))
@@ -167,7 +172,7 @@ typedef uint64_t U64;
 #define APM_W0 0            /* weight of the mixer output against each APM in the final average */
 #endif
 #define MBIT(n) (((MIX2_SETS) >> (n)) & 1)
-#define N_MIX1 (1 + (MIX2 ? MBIT(0) + MBIT(1) + MBIT(2) + MBIT(3) : 0))
+#define N_MIX1 (1 + (MIX2 ? MBIT(0) + MBIT(1) + MBIT(2) + MBIT(3) + MBIT(4) : 0))
 
 static void *xcalloc(size_t n, size_t sz) {
   void *p = calloc(n, sz);
@@ -431,7 +436,7 @@ typedef struct {
   U32 c4, c8;          /* last 8 bytes */
   U32 word, prevword, pprevword;
   U8 afterprefix;      /* step 4: the next byte is the 2nd (1) or 3rd (2) byte of a word code */
-  U8 cls, pcls1, pcls2; /* cm3 step 1: class of the current word and of the two before it */
+  U16 cls, pcls1, pcls2; /* cm3 step 1: class of the current word and of the two before it */
 
   /* step 3 parse state, updated per byte */
   U8 atline, linefirst, col;     /* line start, first byte of the line, table column */
@@ -499,9 +504,9 @@ static void predictor_init(Predictor *P, U64 cap, U8 *extbuf) {
 #if MIX2
   {
     /* weight-set counts of the extra selectors, in MIX2_SETS bit order */
-    static const int nsel[4] = {256 << MIX2_O1BITS, 16 * 256, 64 * 8, 8 * 256};
+    static const int nsel[5] = {256 << MIX2_O1BITS, 16 * 256, 64 * 8, 8 * 256, 256 * 256};
     int j = 0;
-    for (int b = 0; b < 4; ++b)
+    for (int b = 0; b < 5; ++b)
       if (MBIT(b)) { P->m1nsel[j] = nsel[b]; P->m1[j].w = mixer_weights(nsel[b]); ++j; }
   }
   mix2_init(&P->m2, 256);
@@ -563,6 +568,9 @@ static void byte_update(Predictor *P, int c) {
   int role = pp_role[c];
   if (P->afterprefix) {
     P->word = hash2(P->word, (U32)c | 0x200);
+#if WCLS_FINE
+    if (P->afterprefix == 1 && P->cls < 256) P->cls |= (U16)(((((U32)c - 0x80) >> (7 - WCLS_FINE)) + 1) << 8);
+#endif
     /* cm3 step 1: a second byte of 0x80 + PP_T2 or more has a third byte after it */
     P->afterprefix = (P->afterprefix == 1 && c >= 0x80 + PP_T2) ? 2 : 0;
   } else if (role == R_CAP || role == R_ALLCAP) {
@@ -644,10 +652,10 @@ static void byte_update(Predictor *P, int c) {
 #endif
 #endif
 #if (WCLS) & 1
-  P->ctxhash[j++] = hash2(hash2(17, P->word), (U32)P->pcls1 | (P->word ? 0 : (P->c4 & 0xff) << 8));
+  P->ctxhash[j++] = hash2(hash2(17, P->word), (U32)P->pcls1 | (P->word ? 0 : (P->c4 & 0xff) << 16));
 #endif
 #if (WCLS) & 2
-  P->ctxhash[j++] = hash2(hash2(18, P->word), (U32)P->pcls1 | (U32)P->pcls2 << 8 | (P->word ? 0 : (P->c4 & 0xff) << 16));
+  P->ctxhash[j++] = hash2(hash2(hash2(18, P->word), (U32)P->pcls1 | (U32)P->pcls2 << 16), P->word ? 0 : P->c4 & 0xff);
 #endif
   (void)j;
 
@@ -785,6 +793,7 @@ static int predict(Predictor *P) {
     if (MBIT(2)) MIX1_RUN(P->bitpos);
 #endif
     if (MBIT(3)) MIX1_RUN(P->kind * 256 + c0);
+    if (MBIT(4)) MIX1_RUN((int)(P->pcls1 & 255) * 256 + c0);
 #undef MIX1_RUN
     m2->x[N_MIX1] = 256;
     P->pr_mix = mix2_p(m2, c0);
