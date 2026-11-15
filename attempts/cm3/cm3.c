@@ -128,8 +128,16 @@ typedef uint64_t U64;
 #ifndef MSM2
 #define MSM2 0
 #endif
+/* cm3 step 1: word class models. The class of a word is the first byte of its
+ * code (with PP_SORT=3 that byte says what kind of word it is); a spelled-out
+ * word has class 1. WCLS is a bitmask of hashed models:
+ *   1 word so far + class of the previous word
+ *   2 word so far + classes of the previous two words */
+#ifndef WCLS
+#define WCLS 0
+#endif
 #define WBIT(n) (((WIKICTX) >> (n)) & 1)
-#define N_EXTRA (WBIT(0) + WBIT(1) + WBIT(2) + WBIT(3) + WBIT(4) + WBIT(5) + (MATCH_CTX ? 1 : 0))
+#define N_EXTRA (WBIT(0) + WBIT(1) + WBIT(2) + WBIT(3) + WBIT(4) + WBIT(5) + ((WCLS) & 1) + (((WCLS) >> 1) & 1) + (MATCH_CTX ? 1 : 0))
 #define N_CTX (8 + N_EXTRA)  /* hashed context models */
 #define N_INPUTS (N_CTX * INPUTS_PER_CTX + 2) /* + match model + bias */
 #ifndef MIXER_LR
@@ -422,7 +430,8 @@ typedef struct {
   int bitpos;
   U32 c4, c8;          /* last 8 bytes */
   U32 word, prevword, pprevword;
-  U8 afterprefix;      /* step 4: the next byte is the 2nd byte of a word code */
+  U8 afterprefix;      /* step 4: the next byte is the 2nd (1) or 3rd (2) byte of a word code */
+  U8 cls, pcls1, pcls2; /* cm3 step 1: class of the current word and of the two before it */
 
   /* step 3 parse state, updated per byte */
   U8 atline, linefirst, col;     /* line start, first byte of the line, table column */
@@ -554,22 +563,27 @@ static void byte_update(Predictor *P, int c) {
   int role = pp_role[c];
   if (P->afterprefix) {
     P->word = hash2(P->word, (U32)c | 0x200);
-    P->afterprefix = 0;
+    /* cm3 step 1: a second byte of 0x80 + PP_T2 or more has a third byte after it */
+    P->afterprefix = (P->afterprefix == 1 && c >= 0x80 + PP_T2) ? 2 : 0;
   } else if (role == R_CAP || role == R_ALLCAP) {
     /* neither extends nor ends a word */
   } else if (role == R_CODE1) {
     P->word = hash2(P->word, (U32)c | 0x100);
+    if (!P->cls) P->cls = (U8)c;
   } else if (role == R_PREFIX) {
     P->word = hash2(P->word, (U32)c | 0x100);
     P->afterprefix = 1;
+    if (!P->cls) P->cls = (U8)c;
   } else
 #endif
   if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
     P->word = hash2(P->word, (U32)(c | 32));
+    if (!P->cls) P->cls = 1;
   } else if (P->word) {
     P->pprevword = P->prevword;
     P->prevword = P->word;
     P->word = 0;
+    P->pcls2 = P->pcls1; P->pcls1 = P->cls; P->cls = 0;
   }
 
 #if WIKICTX || MIXSEL_PARSE
@@ -606,8 +620,8 @@ static void byte_update(Predictor *P, int c) {
   P->ctxhash[5] = hash2(hash2(6, P->c4), P->c8);
   P->ctxhash[6] = hash2(hash2(7, P->word), P->c4 & 0xff);
   P->ctxhash[7] = hash2(hash2(8, P->word), P->prevword);
-#if WIKICTX
   int j = 8;
+#if WIKICTX
   U32 kd = (U32)P->kind; (void)kd;
 #if WBIT(0)
   P->ctxhash[j++] = hash2(hash2(hash2(9, P->word), kd), P->c4 & 0xff);
@@ -628,8 +642,14 @@ static void byte_update(Predictor *P, int c) {
 #if WBIT(5)
   P->ctxhash[j++] = hash2(hash2(14, P->word), P->pprevword);
 #endif
-  (void)j;
 #endif
+#if (WCLS) & 1
+  P->ctxhash[j++] = hash2(hash2(17, P->word), (U32)P->pcls1 | (P->word ? 0 : (P->c4 & 0xff) << 8));
+#endif
+#if (WCLS) & 2
+  P->ctxhash[j++] = hash2(hash2(18, P->word), (U32)P->pcls1 | (U32)P->pcls2 << 8 | (P->word ? 0 : (P->c4 & 0xff) << 16));
+#endif
+  (void)j;
 
   /* match model: extend the current match or look up a new one */
   if (P->mlen > 0 && P->buf[P->mptr % P->cap] == (U8)c) {
@@ -904,6 +924,7 @@ static int compress(const char *in, const char *out) {
   else t = a;
   fprintf(stderr, "transform: %llu -> %llu bytes, %u dictionary words\n",
           (unsigned long long)n, (unsigned long long)m, h.ndict);
+  U64 dict_end = h.feat ? pp_dict_end : 0;
 
   for (int i = 7; i >= 0; --i) putc_unlocked((int)(n >> (i * 8)) & 255, fo);
   for (int i = 7; i >= 0; --i) putc_unlocked((int)(m >> (i * 8)) & 255, fo);
@@ -939,6 +960,8 @@ static int compress(const char *in, const char *out) {
     fwrite(&bits, sizeof bits, 1, fc);
 #endif
     progress(i + 1, m);
+    if (i + 1 == dict_end)
+      fprintf(stderr, "dictionary: %llu bytes coded in %ld\n", (unsigned long long)dict_end, ftell(fo));
   }
 #ifdef COST_LOG
   fclose(fc);
