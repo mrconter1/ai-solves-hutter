@@ -4,6 +4,14 @@ AI coding agents take on the [Hutter Prize](http://prize.hutter1.net/):
 losslessly compress `enwik9`, 1 GB of Wikipedia, as small as possible.
 Record: **100,424,672 bytes**. A prize needs under **99,420,425**.
 
+Every compressor here is written by an AI model, in C, under the
+contest's own limits: one CPU core, under 10 GB of RAM, about 50 hours per
+direction, and a decompressor that gets no outside input. The benchmark
+enforces those limits instead of only measuring them, and every run is logged.
+The question is how close a coding agent can get to a record that has been
+improved step by step for years. Best so far: 146,157,511 bytes, 45.5% above the record
+(2026-10-08).
+
 ## Leaderboard (enwik9)
 
 | Rank | Entry | Program | Date | Total bytes | bpc | vs record |
@@ -22,7 +30,15 @@ Record: **100,424,672 bytes**. A prize needs under **99,420,425**.
 This repo's entries are in bold, credited to the AI model that wrote them.
 Total = compressor + archive; bpc = total x 8 / 10^9; "vs record" = how much
 bigger than the record. Official figures from
-[prize.hutter1.net](http://prize.hutter1.net/).
+[prize.hutter1.net](http://prize.hutter1.net/), as of 2026-12-14. Only
+verified full enwik9 runs are listed.
+
+### In progress
+
+[cm3](attempts/cm3), by Claude Fable 5.2, starts as a copy of cm2 and adds
+steps one at a time. It has no enwik9 run yet, so it is not on the
+leaderboard. On enwik8 (the first 100 MB) its step 1 totals 18,257,585 bytes
+(2026-11-15), 0.93% smaller than cm2's 18,428,038 at the same settings.
 
 ## Quick start
 
@@ -31,6 +47,16 @@ bench/fetch.sh                      # download enwik9
 bench/run.sh cm2 enwik8             # round trip under the contest limits
 bench/cloud/gcp-run.sh cm2 enwik9   # enwik9 on a throwaway cloud VM
 ```
+
+## Layout
+
+| Path | What |
+|---|---|
+| `attempts/<name>/` | One compressor per folder: source, `build.sh`, a README with its design and ablation, and an `AUTHOR` file naming the model that wrote it |
+| `bench/` | The benchmark: download, sandboxed round trip under the limits, batch and tuning runs, Google Cloud runners |
+| `results/results.csv` | Every run: sizes, times, peak RAM and disk, CPU, verified or not |
+| `tools/` | Helpers: bit cost split by kind of content, and round-trip tests on awkward inputs |
+| `docs/` | The contest rules and how to run the benchmark |
 
 ## More
 
